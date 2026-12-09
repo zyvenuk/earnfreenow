@@ -10,7 +10,7 @@
   'use strict';
   var Z = window.Z;
   var O = Z.online = { ch: null, mode: null, fails: 0, backoff: 60000, retryTimer: null, joined: false };
-  var listeners = [];
+  var listeners = [], avListeners = [];
   var CHANNEL = 'zyven-online';
   var MAX_FAILS = 3, MAX_BACKOFF = 600000, SYNC_WAIT = 10000;
 
@@ -21,6 +21,25 @@
 
   // Members can see how many people are online (a number only, never who). null = not connected yet, so nothing is shown.
   O.count = function () { return O.ch && O.mode === 'track' && O.joined ? Object.keys(O.ch.presenceState()).length : null; };
+  O.onAvatars = function (fn) { avListeners.push(fn); return function () { avListeners = avListeners.filter(function (x) { return x !== fn; }); }; };
+  // Chat avatar: your chat key + a tiny copy of your picture ride along in the Presence state (memory only, never saved).
+  O.me = { u: '', a: '' };
+  function mePayload() { var p = { on: 1 }; if (O.me.u) { p.u = O.me.u; if (O.me.a) p.a = O.me.a; } return p; }
+  O.setMe = function (uid) { O.me.u = uid || ''; return O.refreshMe(); };
+  O.refreshMe = async function () {
+    if (!O.me.u || !Z.avatar || !Z.avatar.thumb) return;
+    try { O.me.a = await Z.avatar.thumb(); } catch (e) { O.me.a = ''; }
+    if (O.ch && O.mode === 'track' && O.joined) { try { O.ch.track(mePayload()); } catch (e) { /* retried on the next join */ } }
+  };
+  // Collect other members' pictures from the Presence state (only small JPEGs are accepted by Z.avatar.remember).
+  function harvest(ch) {
+    var st, any = false;
+    try { st = ch.presenceState(); } catch (e) { return; }
+    Object.keys(st).forEach(function (k) {
+      (st[k] || []).forEach(function (m) { if (m && m.u && m.a && m.u !== O.me.u && Z.avatar.remember(m.u, m.a)) any = true; });
+    });
+    if (any) avListeners.slice().forEach(function (f) { try { f(); } catch (e) { /* a listener must never break presence */ } });
+  }
   O.onChange = function (fn) { listeners.push(fn); return function () { listeners = listeners.filter(function (x) { return x !== fn; }); }; };
   function changed() { var n = O.count(); listeners.slice().forEach(function (f) { try { f(n); } catch (e) { /* a listener must never break presence */ } }); }
 
@@ -38,10 +57,10 @@
     if (O.ch || !Z.state.user) return;                 // logged out / started twice while hashing
     var ch = sb.channel(CHANNEL, { config: { private: true, presence: { key: key } } });
     O.ch = ch; O.mode = 'track';
-    ch.on('presence', { event: 'sync' }, function () { if (O.ch === ch) changed(); });
+    ch.on('presence', { event: 'sync' }, function () { if (O.ch === ch) { harvest(ch); changed(); } });
     ch.subscribe(function (status) {
       if (O.ch !== ch) return;                          // an old channel we already dropped
-      if (status === 'SUBSCRIBED') { O.fails = 0; O.backoff = 60000; O.joined = true; ch.track({ on: 1 }); changed(); return; }
+      if (status === 'SUBSCRIBED') { O.fails = 0; O.backoff = 60000; O.joined = true; ch.track(mePayload()); changed(); return; }
       if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') { O.joined = false; changed(); }
       if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
         if (++O.fails < MAX_FAILS) return;              // the library retries on its own a couple of times

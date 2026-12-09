@@ -126,7 +126,11 @@
           if (bonusFor(proj, st) > 0) inner += Z.icon('gift');
         } else if (isCur && d === td && !ok) {
           inner += '<small>Today</small>';
-        } else if (!ok) cls += ' miss';
+        } else if (!ok) {
+          // A missed day = a past day after the user's first ever check-in with no check-in. Earlier days are just quiet.
+          if (first && ymd(view.y, view.m, d) > first) { cls += ' miss'; inner += Z.icon('x'); }
+          else cls += ' pre';
+        }
         cells += '<div class="' + cls + '">' + inner + '</div>';
       }
       return '<div class="ci-cal-head">' + Z.icon('calendar') + '<b>Check-in Calendar</b>' +
@@ -153,9 +157,14 @@
       return h + '</div><button class="btn btn-ghost btn-block" data-close>Close</button>';
     }
 
+    var first;   // date of the user's very first check-in (undefined = not loaded yet)
     async function loadMonth() {
       var count = new Date(Date.UTC(view.y, view.m, 0)).getUTCDate();
       var q = await sb.from('daily_checkins').select('day,streak').gte('day', ymd(view.y, view.m, 1)).lte('day', ymd(view.y, view.m, count));
+      if (first === undefined) {
+        var f = await sb.from('daily_checkins').select('day').order('day', { ascending: true }).limit(1);
+        first = f.data && f.data[0] ? f.data[0].day : null;
+      }
       rows = {};
       (q.data || []).forEach(function (x) { rows[Number(x.day.slice(8, 10))] = x.streak; });
     }

@@ -129,6 +129,8 @@
         '<span>Messages disappear after ' + lifeText(cfg.lifetime_minutes) + '.</span>';
     }
     if (Z.online && Z.online.onChange) offs.push(Z.online.onChange(function () { if (!dead) paintNote(); }));
+    var avT = null;   // a picture arrived live: redraw the bubbles (once, even if several arrive together)
+    if (Z.online && Z.online.onAvatars) offs.push(Z.online.onAvatars(function () { clearTimeout(avT); avT = setTimeout(function () { if (!dead && cfg && cfg.enabled) paint(false); }, 250); }));
 
     /* ---------- links in messages: turn URLs into tappable green links ---------- */
     var LINK_RE = /(^|[^\w@\/.\-])((?:https?:\/\/|www\.)[^\s<>"']+|(?:[a-z0-9\-]+\.)*(?:whatsapp\.com|wa\.me|t\.me|telegram\.me|youtube\.com|youtu\.be|instagram\.com|facebook\.com|fb\.com|fb\.me|tiktok\.com|x\.com|twitter\.com)\/[^\s<>"']*)/gi;
@@ -166,12 +168,13 @@
       return '<button type="button" class="cm-q" data-q="' + Z.esc(r.id) + '"><b>' + Z.esc(r.name) + '</b><span>' + (r.deleted ? '<i>Message deleted</i>' : Z.esc(r.body)) + '</span></button>';
     }
     function bubble(m, prev, newDay) {
-      var same = prev && !newDay && prev.name === m.name && prev.mine === m.mine && m.at - prev.at < 120000 && !m.reply;
+      var same = prev && !newDay && (prev.uid && m.uid ? prev.uid === m.uid : prev.name === m.name) && prev.mine === m.mine && m.at - prev.at < 120000 && !m.reply;
       var toMe = m.reply && seen[m.reply.id] && seen[m.reply.id].mine && !m.mine;
       var body = m.deleted ? '<div class="cm-t cm-gone">' + Z.icon('x') + 'This message was deleted</div>' : '<div class="cm-t">' + linkify(m.body) + '</div>';
+      var who = m.mine ? ((Z.state.summary && Z.state.summary.full_name) || m.name) : m.name;
+      var head = same ? '' : '<div class="cm-h">' + Z.avatarFor(who, 'xs', m.mine, m.uid) + '<span class="cm-n">' + Z.esc(m.mine ? 'You' : m.name) + '</span></div>';
       return '<div class="cm' + (m.mine ? ' mine' : '') + (same ? ' cont' : '') + (m.deleted ? ' gone' : '') + (toMe ? ' to-me' : '') + '" data-id="' + Z.esc(m.id) + '">' +
-        (m.mine ? '' : '<span class="cm-av">' + (same ? '' : Z.avatarHtml(m.name)) + '</span>') +
-        '<div class="cm-b"' + (m.deleted ? '' : ' data-act="' + Z.esc(m.id) + '"') + '>' + (same || m.mine ? '' : '<div class="cm-n">' + Z.esc(m.name) + '</div>') +
+        '<div class="cm-b"' + (m.deleted ? '' : ' data-act="' + Z.esc(m.id) + '"') + '>' + head +
         (m.deleted ? '' : quoteHtml(m)) + body + '<div class="cm-m">' + Z.esc(clock(m.at)) + '</div>' + (m.deleted ? '' : reactionsHtml(m)) + '</div></div>';
     }
     function paint(stick) {
@@ -191,7 +194,7 @@
       if (stick) toBottom(); else list.scrollTop = keep;
     }
     function record(m) {
-      return { id: m.id, name: m.name || 'Member', body: m.body || '', at: new Date(m.created_at).getTime(), mine: !!m.mine, deleted: !!m.deleted,
+      return { id: m.id, name: m.name || 'Member', uid: m.uid || '', body: m.body || '', at: new Date(m.created_at).getTime(), mine: !!m.mine || !!(m.uid && cfg && cfg.my_uid === m.uid), deleted: !!m.deleted,
                reply: m.reply || null, reactions: m.reactions || {}, myReaction: m.my_reaction || null };
     }
     function add(m, mineHint) {
@@ -240,6 +243,7 @@
         return;
       }
       note.hidden = false; paintNote(); input.maxLength = d.max_length;
+      if (Z.online && Z.online.setMe && d.my_uid) Z.online.setMe(d.my_uid);   // share your small picture with members who are online
       msgs = []; seen = {};
       (d.items || []).forEach(function (m) { var rec = record(m); if (live1(rec)) { msgs.push(rec); seen[rec.id] = rec; } });
       paint(first || nearBottom());
@@ -288,7 +292,7 @@
         if (r.error) throw r.error;
         var d = r.data; offset = new Date(d.server_now).getTime() - Date.now();
         me.sent = d.sent_today; me.nextAt = new Date(d.created_at).getTime() + d.cooldown * 1000;
-        add({ id: d.id, name: 'You', body: d.body, created_at: d.created_at, reply: quoting ? { id: quoting.id, name: quoting.mine ? 'You' : quoting.name, body: quoting.body, deleted: false } : null }, true);
+        add({ id: d.id, name: 'You', uid: cfg && cfg.my_uid, body: d.body, created_at: d.created_at, reply: quoting ? { id: quoting.id, name: quoting.mine ? 'You' : quoting.name, body: quoting.body, deleted: false } : null }, true);
         input.value = ''; grow(); setReply(null);
         // Tell the person who was replied to (the server decides who and what; this only asks it to send)
         if (quoting && !quoting.mine) { try { sb.functions.invoke('chat-push', { body: { action: 'reply', message_id: d.id } }).then(function () {}, function () {}); } catch (e2) { /* the reply is posted either way */ } }

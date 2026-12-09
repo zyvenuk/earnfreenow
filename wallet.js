@@ -36,11 +36,104 @@
       '</div>';
   };
 
-  /* One shared profile picture for every user (profile.png next to index.html). If the file is missing the initial stays visible. */
+  /* ---------- Profile picture: kept in THIS browser only (localStorage), never uploaded to Supabase ---------- */
+  var memAv = {};
+  function avKey() { return 'zyven:avatar:' + (Z.state.user ? Z.state.user.id : 'anon'); }
+  var others = null;
+  function loadOthers() {
+    if (others) return others;
+    try { var v = JSON.parse(localStorage.getItem('zyven:avcache') || 'null'); if (v && v.map && Array.isArray(v.order)) others = v; } catch (e) { /* start empty */ }
+    return others || (others = { map: {}, order: [] });
+  }
+  Z.avatar = {
+    get: function () {
+      var k = avKey();
+      try { return localStorage.getItem(k) || memAv[k] || ''; } catch (e) { return memAv[k] || ''; }
+    },
+    // returns true when saved permanently, false when it could only be kept until the tab closes
+    set: function (url) {
+      var k = avKey(); memAv[k] = url;
+      try { localStorage.setItem(k, url); return true; } catch (e) { return false; }
+    },
+    clear: function () {
+      var k = avKey(); delete memAv[k];
+      try { localStorage.removeItem(k); } catch (e) {}
+    },
+    // Tiny 64px copy (about 2-3 KB) of your picture: this is what is shared live with members in the chat. '' = no picture.
+    thumb: function () {
+      var src = Z.avatar.get();
+      if (!src) return Promise.resolve('');
+      if (Z.avatar._tsrc === src && Z.avatar._t) return Promise.resolve(Z.avatar._t);
+      return new Promise(function (resolve) {
+        var img = new Image();
+        img.onload = function () {
+          try {
+            var cv = document.createElement('canvas'); cv.width = cv.height = 64;
+            cv.getContext('2d').drawImage(img, 0, 0, 64, 64);
+            Z.avatar._tsrc = src; Z.avatar._t = cv.toDataURL('image/jpeg', 0.72);
+            resolve(Z.avatar._t);
+          } catch (e) { resolve(''); }
+        };
+        img.onerror = function () { resolve(''); };
+        img.src = src;
+      });
+    },
+    // Pictures of OTHER members seen live in the chat, kept in this browser only (newest 80).
+    other: function (uid) { return uid ? (loadOthers().map[uid] || '') : ''; },
+    // true when something changed. Only small JPEG data URLs are accepted.
+    remember: function (uid, url) {
+      if (!uid || typeof uid !== 'string' || uid.length > 24 || typeof url !== 'string' || url.length > 9000 || !/^data:image\/jpeg;base64,[A-Za-z0-9+\/=]+$/.test(url)) return false;
+      var c = loadOthers();
+      if (c.map[uid] === url) return false;
+      c.map[uid] = url; c.order = c.order.filter(function (x) { return x !== uid; }); c.order.push(uid);
+      while (c.order.length > 80) delete c.map[c.order.shift()];
+      try { localStorage.setItem('zyven:avcache', JSON.stringify(c)); } catch (e) { /* kept in memory for this session */ }
+      return true;
+    },
+    // Centre-crops any picture to a small square so it is light enough for browser storage.
+    fromFile: function (file) {
+      return new Promise(function (resolve, reject) {
+        if (!file || !/^image\//i.test(file.type || '')) return reject(new Error('invalid_image'));
+        if (file.size > 15 * 1024 * 1024) return reject(new Error('image_too_large'));
+        var url = URL.createObjectURL(file), img = new Image();
+        img.onload = function () {
+          try {
+            var side = Math.min(img.naturalWidth, img.naturalHeight), SIZE = 256;
+            var cv = document.createElement('canvas'); cv.width = cv.height = SIZE;
+            var cx = cv.getContext('2d');
+            cx.fillStyle = '#fff'; cx.fillRect(0, 0, SIZE, SIZE);
+            cx.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, SIZE, SIZE);
+            resolve(cv.toDataURL('image/jpeg', 0.85));
+          } catch (e) { reject(new Error('invalid_image')); }
+          URL.revokeObjectURL(url);
+        };
+        img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('invalid_image')); };
+        img.src = url;
+      });
+    }
+  };
+
+  /* Your own avatar: your picture when you chose one, otherwise your first letter. */
   Z.avatarHtml = function (name, cls) {
-    var initial = String(name || '?').trim().charAt(0).toUpperCase() || '?';
+    var initial = String(name || '?').trim().charAt(0).toUpperCase() || '?', pic = Z.avatar.get();
     return '<span class="avatar ' + (cls || '') + '"><b class="av-i">' + Z.esc(initial) + '</b>' +
-      '<img src="profile.png" alt="" decoding="async" onerror="this.remove()"></span>';
+      (pic ? '<img src="' + Z.esc(pic) + '" alt="" decoding="async" onerror="this.remove()">' : '') + '</span>';
+  };
+  /* Anyone's avatar in the chat. A member's picture reaches you live through Realtime (never the database) while they are
+     online and is remembered in this browser; until then you see a colour + first letter. Your own message shows your picture. */
+  Z.avatarFor = function (name, cls, mine, uid) {
+    if (mine) return Z.avatarHtml(name, cls);
+    var str = String(name || '?').toLowerCase(), h = 7;
+    for (var i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) >>> 0;
+    var hue = h % 360, initial = String(name || '?').trim().charAt(0).toUpperCase() || '?', pic = Z.avatar.other(uid);
+    return '<span class="avatar gen ' + (cls || '') + '" style="background:linear-gradient(135deg,hsl(' + hue + ',62%,52%),hsl(' + ((hue + 42) % 360) + ',58%,38%))"><b class="av-i">' + Z.esc(initial) + '</b>' +
+      (pic ? '<img src="' + Z.esc(pic) + '" alt="" decoding="async" onerror="this.remove()">' : '') + '</span>';
+  };
+  /* The member's permanent user id with a copy button (it can never be changed). */
+  Z.idChip = function (id, cls) {
+    if (!id) return '';
+    return '<span class="id-chip ' + (cls || '') + '"><span class="id-l">ID</span><b>' + Z.esc(id) + '</b>' +
+      '<button type="button" class="id-cp" data-copy="' + Z.esc(id) + '" aria-label="Copy user ID">' + Z.icon('copy') + '</button></span>';
   };
   function greeting() {
     var h = new Date().getHours();
@@ -104,6 +197,7 @@
       '<span class="me-text"><span class="me-hi">' + greeting() + '</span><b class="me-name">' + Z.esc(s.full_name || 'Member') + '</b>' +
       '<span class="me-meta">' + Z.verBadge(s.email_verified) + '<span class="me-since">Since ' + Z.fmtDay(s.created_at) + '</span></span></span>' +
       Z.icon('chevron', 'row-chev') + '</button>' +
+      (s.public_id ? '<div class="hero-id"><span>Your user ID</span>' + Z.idChip(s.public_id) + '</div>' : '') +
       '<div class="hero-body">' +
       '<span class="bc-label">Main Wallet balance</span>' +
       '<div class="bc-amount" data-count="' + Number(s.balance) + '" data-kind="money" data-ck="balance">' + Z.moneyHtml(s.balance) + '</div>' +
@@ -260,8 +354,8 @@
     el.innerHTML = '<section class="page pf">' +
       // identity + the three numbers that matter
       '<div class="pf-hero">' +
-        '<div class="pf-id">' + Z.avatarHtml(s.full_name, 'lg') +
-        '<div class="pf-text"><h2 id="pname">' + Z.esc(s.full_name) + '</h2><p>' + Z.esc(s.email) + '</p><div class="ph-badges">' + Z.verBadge(s.email_verified) + Z.badge(s.status) + '</div></div>' +
+        '<div class="pf-id"><button class="av-edit" id="edit-photo" type="button" aria-label="Change profile picture">' + Z.avatarHtml(s.full_name, 'lg') + '<span class="av-cam">' + Z.icon('image') + '</span></button>' +
+        '<div class="pf-text"><h2 id="pname">' + Z.esc(s.full_name) + '</h2><p>' + Z.esc(s.email) + '</p>' + Z.idChip(s.public_id) + '<div class="ph-badges">' + Z.verBadge(s.email_verified) + Z.badge(s.status) + '</div></div>' +
         '<button class="pf-edit" id="edit-name" aria-label="Edit name">' + Z.icon('edit') + '</button></div>' +
         '<div class="pf-stats">' + stat('Balance', s.balance, 'balance') + stat('Total earned', s.total_earned, 'earned') + stat('Paid out', s.total_paid_out, 'paid') + '</div>' +
         '<p class="pf-since">Member since ' + Z.esc(since) + '</p>' +
@@ -297,6 +391,36 @@
     Z.$('#verify', el).addEventListener('click', function () { verifySheet(this); });
     Z.$('#logout', el).addEventListener('click', async function () {
       if (await Z.confirm({ title: 'Log out?', text: 'You can log back in any time.', confirm: 'Log out' })) Z.signOut();
+    });
+
+    /* Profile picture: choose / remove. Stored only in this browser. */
+    function repaintPhoto() {
+      var a = Z.$('#edit-photo .avatar', el);
+      if (a) a.outerHTML = Z.avatarHtml(s.full_name, 'lg');
+    }
+    Z.$('#edit-photo', el).addEventListener('click', function () {
+      var has = !!Z.avatar.get();
+      var sh = Z.sheet('<h2 class="sheet-title">Profile picture</h2>' +
+        '<p class="muted small">Your picture is saved in this browser only, never on our servers. Members in the chat see a small copy of it while you are online.</p>' +
+        '<div id="perr2"></div><div class="sheet-actions">' +
+        '<label class="btn btn-primary btn-block" for="photo-in">' + Z.icon('image') + (has ? 'Choose a new photo' : 'Choose a photo') + '</label>' +
+        '<input id="photo-in" type="file" accept="image/*" hidden>' +
+        (has ? '<button class="btn btn-danger-ghost btn-block" type="button" id="photo-rm">' + Z.icon('trash') + 'Remove photo</button>' : '') +
+        '<button class="btn btn-ghost btn-block" type="button" data-close>Cancel</button></div>');
+      Z.$('#photo-in', sh.el).addEventListener('change', async function () {
+        var f = this.files && this.files[0]; this.value = '';
+        if (!f) return;
+        try {
+          var url = await Z.avatar.fromFile(f);
+          var kept = Z.avatar.set(url);
+          repaintPhoto(); sh.close(); if (Z.online && Z.online.refreshMe) Z.online.refreshMe();
+          Z.toast(kept ? 'Profile picture updated' : 'Picture set for now, but this browser could not save it', kept ? 'ok' : undefined);
+        } catch (e) {
+          Z.formError(Z.$('#perr2', sh.el), e && e.message === 'image_too_large' ? 'That picture is too large. Choose one under 15 MB.' : 'Choose a PNG, JPG or WebP picture.');
+        }
+      });
+      var rm = Z.$('#photo-rm', sh.el);
+      if (rm) rm.addEventListener('click', function () { Z.avatar.clear(); repaintPhoto(); sh.close(); if (Z.online && Z.online.refreshMe) Z.online.refreshMe(); Z.toast('Profile picture removed', 'ok'); });
     });
 
     Z.$('#edit-name', el).addEventListener('click', function () {

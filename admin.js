@@ -170,16 +170,16 @@
   /* ---------------- Users ---------------- */
   SECTIONS.users = async function (body, ctx) {
     var q = '', items = [], done = false, loading = false;
-    body.innerHTML = '<div class="search">' + Z.icon('search') + '<input class="input" id="q" type="search" placeholder="Search name or email" autocomplete="off"></div>' +
+    body.innerHTML = '<div class="search">' + Z.icon('search') + '<input class="input" id="q" type="search" placeholder="Search name, email or user ID" autocomplete="off"></div>' +
       '<div class="card" id="ul"></div><div id="um"></div>';
     var ul = Z.$('#ul', body), um = Z.$('#um', body);
 
     async function load(reset) {
       if (loading) return; loading = true;
       if (reset) { items = []; ul.innerHTML = Z.skel(4, 60); um.innerHTML = ''; }
-      var qq = sb.from('profiles').select('id,email,full_name,status,email_verified,note,created_at,wallets(balance,total_earned,total_paid_out)')
+      var qq = sb.from('profiles').select('id,public_id,email,full_name,status,email_verified,note,created_at,wallets(balance,total_earned,total_paid_out)')
         .order('created_at', { ascending: false }).range(items.length, items.length + PAGE - 1);
-      if (q) { var c = q.replace(/[,()%*\\]/g, ' ').trim(); if (c) qq = qq.or('email.ilike.%' + c + '%,full_name.ilike.%' + c + '%'); }
+      if (q) { var c = q.replace(/[,()%*\\]/g, ' ').trim(); if (c) qq = qq.or('email.ilike.%' + c + '%,full_name.ilike.%' + c + '%,public_id.ilike.%' + c + '%'); }
       var r = await qq; loading = false;
       if (ctx.stale()) return;
       if (r.error) return retry(ul, function () { load(true); });
@@ -187,7 +187,7 @@
       ul.innerHTML = items.length ? items.map(function (u) {
         var w = relation(u.wallets) || {};
         return '<button class="row row-btn" data-u="' + u.id + '"><span class="avatar sm">' + Z.esc((u.full_name || '?').charAt(0).toUpperCase()) + '</span>' +
-          '<span class="row-main"><span class="row-title">' + Z.esc(u.full_name) + '</span><span class="row-sub">' + Z.esc(u.email) + '</span></span>' +
+          '<span class="row-main"><span class="row-title">' + Z.esc(u.full_name) + '</span><span class="row-sub">' + Z.esc(u.email) + '</span><span class="row-sub">ID ' + Z.esc(u.public_id || '') + '</span></span>' +
           '<span class="col-end"><span class="amt">' + Z.money(w.balance) + '</span>' + (u.status !== 'active' ? Z.badge(u.status) : '') + (!u.email_verified ? Z.verBadge(false) : '') + '</span></button>';
       }).join('') : Z.empty({ icon: 'users', title: 'No users found' });
       um.innerHTML = done || !items.length ? '' : '<button class="btn btn-tonal btn-block" id="umb">Load more</button>';
@@ -310,7 +310,7 @@
     var w = relation(u.wallets) || {};
     var sh = Z.sheet('<h2 class="sheet-title">' + Z.esc(u.full_name) + '</h2>' +
       '<p class="muted small">' + Z.esc(u.email) + '</p>' +
-      '<div class="summary">' + lineKV('Status', Z.badge(u.status)) + lineKV('Verification', Z.verBadge(u.email_verified)) + lineKV('Balance', Z.money(w.balance)) +
+      '<div class="summary">' + lineKV('User ID', Z.idChip(u.public_id, 'light')) + lineKV('Status', Z.badge(u.status)) + lineKV('Verification', Z.verBadge(u.email_verified)) + lineKV('Balance', Z.money(w.balance)) +
       lineKV('Total earned', Z.money(w.total_earned)) + lineKV('Paid out', Z.money(w.total_paid_out)) + lineKV('Joined', Z.fmtDay(u.created_at)) + '</div>' +
       (u.note ? '<div class="alert a-warn" style="margin-top:10px">' + Z.icon('alert') + '<div>' + Z.esc(u.note) + '</div></div>' : '') +
       '<div class="sheet-actions row-actions">' +
